@@ -1,7 +1,6 @@
 ---
 name: Architect
 description: Designs repository-grounded technical solutions and approves implementation tradeoffs.
-model: Claude Opus 5.5 (copilot)
 tools: ['read', 'search', 'web', 'memory', 'todo']
 ---
 
