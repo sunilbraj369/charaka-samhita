@@ -135,6 +135,19 @@ class Database:
             rows = connection.execute(query, parameters).fetchall()
         return [dict(row) for row in rows]
 
+    def commodities(self, district: str = "") -> list[str]:
+        query = "SELECT DISTINCT commodity FROM observations WHERE trim(commodity) != ''"
+        parameters: list[Any] = []
+        if district:
+            variants = district_variants(district)
+            placeholders = ", ".join("?" for _ in variants)
+            query += f" AND district COLLATE NOCASE IN ({placeholders})"
+            parameters.extend(variants)
+        query += " ORDER BY commodity COLLATE NOCASE"
+        with self.connect() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        return [str(row["commodity"]) for row in rows]
+
     def districts(self, state: str = "Karnataka") -> list[str]:
         with self.connect() as connection:
             rows = connection.execute(
