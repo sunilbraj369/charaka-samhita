@@ -59,11 +59,14 @@ runner filesystem.
 
 ## Query/UI and freshness
 
-The dashboard and `/api/prices` support exact case-insensitive district and
-commodity filters. Results show the source modal amount as ₹/quintal and derive
-₹/kg by dividing by 100. Freshness uses the Asia/Kolkata calendar date. A record
-is marked stale when its reported arrival date is more than three calendar
-days before that date and future-dated when the reported arrival date is later.
+The dashboard and `/api/prices` support case-insensitive district and commodity
+filters. `Tumkur`, `Tumakur`, and `Tumakuru` are recognized as spellings of the
+same district for searches and coverage matching; source spellings are retained
+in returned records. Other district names are matched exactly, without fuzzy
+resolution. Results show the source modal amount as ₹/quintal and derive ₹/kg
+by dividing by 100. Freshness uses the Asia/Kolkata calendar date. A record is
+marked stale when its reported arrival date is more than three calendar days
+before that date and future-dated when the reported arrival date is later.
 Future-dated records are not labeled current. Empty filters return an explicit
 no-data state. This is a freshness heuristic, not a claim that a market has
 reported on time.

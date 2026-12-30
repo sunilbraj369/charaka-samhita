@@ -5,6 +5,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
+from .normalize import district_variants
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS observations (
@@ -120,8 +122,10 @@ class Database:
         query = "SELECT * FROM observations WHERE 1=1"
         parameters: list[Any] = []
         if district:
-            query += " AND district = ? COLLATE NOCASE"
-            parameters.append(district)
+            variants = district_variants(district)
+            placeholders = ", ".join("?" for _ in variants)
+            query += f" AND district COLLATE NOCASE IN ({placeholders})"
+            parameters.extend(variants)
         if crop:
             query += " AND commodity = ? COLLATE NOCASE"
             parameters.append(crop)

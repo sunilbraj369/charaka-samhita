@@ -77,7 +77,15 @@ def modal_price_per_kg(modal_price_per_quintal: str | Decimal) -> Decimal:
 
 def district_key(name: str) -> str:
     """Normalize district labels for deterministic baseline/source matching."""
-    return "".join(character for character in name.casefold() if character.isalnum())
+    key = "".join(character for character in name.casefold() if character.isalnum())
+    return "tumakuru" if key in {"tumkur", "tumakur", "tumakuru"} else key
+
+
+def district_variants(name: str) -> tuple[str, ...]:
+    """Return known source spellings for a district search."""
+    if district_key(name) == "tumakuru":
+        return ("Tumkur", "Tumakur", "Tumakuru")
+    return (name.strip(),)
 
 
 def utc_now() -> str:

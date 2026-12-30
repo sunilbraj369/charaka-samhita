@@ -358,6 +358,41 @@ class RedisCacheTests(unittest.TestCase):
 
 
 class FastApiTests(unittest.TestCase):
+    def test_prices_api_accepts_tumkur_district_aliases(self) -> None:
+        import os
+
+        from fastapi.testclient import TestClient
+
+        districts = ("Tumkur", "Tumakur", "Tumakuru")
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = str(Path(directory) / "api.sqlite3")
+            with patch.dict(
+                os.environ,
+                {
+                    "MANDI_DB_PATH": db_path,
+                    "REDIS_URL": "",
+                    "KARNATAKA_DISTRICTS_FILE": "",
+                },
+            ):
+                from main import create_app
+
+                database = Database(db_path)
+                rows = []
+                for index, district in enumerate(districts):
+                    source = record(price=str(2500 + index))
+                    source["District"] = district
+                    rows.append(normalize_record(source))
+                database.commit_page("source", rows, len(rows), len(rows), True, "now")
+
+                client = TestClient(create_app())
+                for alias in districts:
+                    with self.subTest(alias=alias):
+                        response = client.get(
+                            "/api/prices", params={"district": alias, "crop": "Ragi"}
+                        )
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(len(response.json()["records"]), 3)
+
     def test_fastapi_dashboard_and_authenticated_ingestion(self) -> None:
         import os
 
@@ -436,6 +471,21 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(report["missing"][0], "District 02")
         self.assertEqual(report["unexpected"], [])
 
+    def test_coverage_matches_tumkur_baseline_to_tumakuru_source_alias(self) -> None:
+        baseline = [f"District {index:02}" for index in range(1, 28)]
+        baseline.append("Tumakuru")
+        config = self.directory / "baseline-alias.json"
+        config.write_text(json.dumps({"districts": baseline}), encoding="utf-8")
+        source = record()
+        source["District"] = "Tumkur"
+        self.database.commit_page(
+            "source", [normalize_record(source)], 1, 1, True, "now"
+        )
+
+        report = coverage_report(self.database, config)
+        self.assertIn("Tumakuru", report["matched"])
+        self.assertNotIn("Tumakuru", report["missing"])
+
     def test_baseline_must_contain_28_unique_entries(self) -> None:
         config = self.directory / "short.json"
         config.write_text(json.dumps({"districts": ["One"]}), encoding="utf-8")
@@ -455,6 +505,22 @@ class FreshnessAndUiTests(unittest.TestCase):
         self.assertEqual(price_status("2026-12-27", date(2026, 12, 30)), "current")
         self.assertEqual(price_status("2026-12-26", date(2026, 12, 30)), "stale")
         self.assertEqual(price_status("2026-12-31", date(2026, 12, 30)), "future")
+
+    def test_tumkur_spellings_match_observations_under_any_alias(self) -> None:
+        districts = ("Tumkur", "Tumakur", "Tumakuru")
+        rows = []
+        for index, district in enumerate(districts):
+            source = record(price=str(2500 + index))
+            source["District"] = district
+            rows.append(normalize_record(source))
+        self.database.commit_page("source", rows, len(rows), len(rows), True, "now")
+
+        for query in districts:
+            with self.subTest(query=query):
+                matched = query_prices(self.database, district=query, crop="Ragi")
+                self.assertEqual(
+                    {str(row["district"]) for row in matched}, set(districts)
+                )
 
     def test_server_rendered_ui_has_no_data_stale_and_units(self) -> None:
         server = ThreadingHTTPServer(
