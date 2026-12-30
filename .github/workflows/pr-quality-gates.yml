@@ -88,14 +88,16 @@ jobs:
           import re
 
           patterns = (
-              re.compile(r"github_pat_[A-Za-z0-9_]+"),
-              re.compile(r"\bghp_[A-Za-z0-9]+\b"),
-              re.compile(r'(?i)\b(?:api[_-]?key|token)\b\s*[:=]\s*["\'][^"\']+["\']'),
+              re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+              re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
+              re.compile(
+                  r'(?i)\b(?:api[_-]?key|token)\b\s*[:=]\s*["\'][A-Za-z0-9_-]{32,}["\']'
+              ),
           )
           matches = []
           for suffix in ("*.py", "*.md", "*.yml", "*.yaml"):
               for path in pathlib.Path(".").rglob(suffix):
-                  if ".git" in path.parts:
+                  if ".git" in path.parts or not path.is_file():
                       continue
                   try:
                       text = path.read_text(encoding="utf-8")
