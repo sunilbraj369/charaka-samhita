@@ -73,7 +73,9 @@ reported on time.
 Set `REDIS_URL` only in the deployment's secret environment. The cache accepts
 TLS `rediss://` URLs only, uses a five-minute TTL, and stores query results;
 SQLite remains authoritative. Redis errors are sanitized and queries fall
-back to SQLite. The app exposes `main:app` for ASGI deployment. Configure
+back to SQLite. The app exposes `main:app` for ASGI deployment. Its runtime
+dependencies include `fastapi[standard]`, which supplies the FastAPI CLI used
+by the Cloud runner. Configure
 `MANDI_INGEST_TOKEN` as an app secret and the same secret in GitHub Actions;
 `POST /internal/ingest` requires its bearer token and processes one
 Karnataka-filtered page per request.

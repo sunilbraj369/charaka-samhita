@@ -59,6 +59,8 @@ jobs:
           python-version: "3.12"
       - name: Install application dependencies
         run: python -m pip install -r requirements-dev.txt
+      - name: Verify FastAPI Cloud runtime CLI
+        run: fastapi --help
       - name: Run tests
         run: python -m unittest discover -v
       - name: Compile Python sources
