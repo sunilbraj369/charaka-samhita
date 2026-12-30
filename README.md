@@ -20,7 +20,9 @@ python -m unittest discover -v
 uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-Open <http://127.0.0.1:8000/>. FastAPI Cloud should load `main:app`. The
+Open <http://127.0.0.1:8000/>. FastAPI Cloud should load `main:app`; runtime
+dependencies include `fastapi[standard]` because its runner invokes the FastAPI
+CLI. The
 database defaults to `data/mandi.sqlite3`; set `MANDI_DB_PATH` to a persistent
 volume path in a deployed environment. The dashboard and JSON query endpoint
 are read-only:
