@@ -1,0 +1,33 @@
+name: Mandi price ingestion
+
+on:
+  schedule:
+    - cron: "30 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mandi-ingestion
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATA_GOV_RESOURCE_ID: ${{ vars.DATA_GOV_RESOURCE_ID }}
+      DATA_GOV_API_KEY: ${{ secrets.DATA_GOV_API_KEY }}
+      MANDI_DB_PATH: data/mandi.sqlite3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run unit tests
+        run: python -m unittest discover -v
+      - name: Verify configured source with one limit=10 request
+        run: python -m mandi.cli smoke
+      - name: Resume paginated ingestion
+        run: python -m mandi.cli ingest
