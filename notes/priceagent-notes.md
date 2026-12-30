@@ -7,7 +7,8 @@ Build a workflow agent that retrieves variety-wise daily market prices from [dat
 - **Primary Endpoints:**
   - Variety-wise daily/historical dataset (`35985678-0d79-46b4-9ed6-6f13308a1d24`, Title-Case keys: `State`, `District`, `Market`, `Commodity`, `Variety`, `Grade`, `Arrival_Date`, `Min_Price`, `Max_Price`, `Modal_Price`).
   - Current daily rolling snapshot (`9ef84268-d588-465a-a308-a864a43d0070`, lowercase keys).
-  - Always verify active resource IDs and filter names on the data.gov.in API tab before execution; normalize all incoming keys to lowercase `snake_case` immediately on ingestion.
+  - The documented resource API accepts `filters[State]`, `filters[District]`, `filters[Commodity]`, and `filters[Arrival_Date]`, in addition to `api-key`, `format`, `offset`, and `limit`. The test API key displayed in public documentation is not an application credential; configure an account key as a secret.
+  - Verify active resource IDs and filter names on the data.gov.in API tab before execution; normalize all incoming keys to lowercase `snake_case` immediately on ingestion.
 - **Auth & Pagination:**
   - Read `DATA_GOV_API_KEY` from environment variables and pass as `api-key` with `format=json`.
   - Smoke-test with `limit=10`, then scale to `limit=1000` with increasing `offset` (`0, 1000, 2000, ...`) for production runs to minimize HTTP round-trips.

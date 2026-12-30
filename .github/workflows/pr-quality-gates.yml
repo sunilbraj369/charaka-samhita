@@ -1,0 +1,174 @@
+name: PR quality gates
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify PR plan evidence
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os
+
+          body = os.environ["PR_BODY"] or ""
+          required = ("### Plan", "- [x] Requirements, scope, file ownership, dependencies, and risks are documented.", "- [x] Planner and Architect technical decisions are recorded.")
+          missing = [text for text in required if text not in body]
+          if missing:
+              raise SystemExit("Missing Plan evidence: " + ", ".join(missing))
+          PY
+
+  implementation:
+    name: Implementation
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify implementation evidence
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os
+
+          body = os.environ["PR_BODY"] or ""
+          required = ("### Implementation", "- [x] Changes are atomic and limit each commit to one coherent purpose.", "- [x] PR scope matches the issue and documents deviations.")
+          missing = [text for text in required if text not in body]
+          if missing:
+              raise SystemExit("Missing Implementation evidence: " + ", ".join(missing))
+          PY
+
+  verification:
+    name: Verification
+    needs: implementation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install application dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Run tests
+        run: python -m unittest discover -v
+      - name: Compile Python sources
+        run: python -m compileall -q mandi tests main.py
+
+  security:
+    name: Security
+    needs: implementation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify security evidence
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os
+
+          body = os.environ["PR_BODY"] or ""
+          required = ("### Security", "- [x] Secrets are environment-only and not logged or committed.", "- [x] Dependency, input, authorization, and data-handling risks are reviewed.")
+          missing = [text for text in required if text not in body]
+          if missing:
+              raise SystemExit("Missing Security evidence: " + ", ".join(missing))
+          PY
+      - name: Scan source for likely embedded credentials
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+
+          patterns = (
+              re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+              re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
+              re.compile(
+                  r'(?i)\b(?:api[_-]?key|token)\b\s*[:=]\s*["\'][A-Za-z0-9_-]{32,}["\']'
+              ),
+          )
+          matches = []
+          for suffix in ("*.py", "*.md", "*.yml", "*.yaml"):
+              for path in pathlib.Path(".").rglob(suffix):
+                  if ".git" in path.parts or not path.is_file():
+                      continue
+                  try:
+                      text = path.read_text(encoding="utf-8")
+                  except UnicodeDecodeError:
+                      continue
+                  for line_number, line in enumerate(text.splitlines(), 1):
+                      if any(pattern.search(line) for pattern in patterns):
+                          matches.append(f"{path}:{line_number}")
+          if matches:
+              raise SystemExit("Potential embedded credential found:\n" + "\n".join(matches))
+          PY
+
+  deployment:
+    name: Deployment
+    needs:
+      - verification
+      - security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install application dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Verify deployment evidence
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os
+
+          body = os.environ["PR_BODY"] or ""
+          required = ("### Deployment", "- [x] Preview artifact or deployment evidence is attached.", "- [x] Rollback and post-deploy checks are documented.")
+          missing = [text for text in required if text not in body]
+          if missing:
+              raise SystemExit("Missing Deployment evidence: " + ", ".join(missing))
+          PY
+      - name: Build local preview smoke artifact
+        run: |
+          mkdir -p preview
+          uvicorn main:app --host 127.0.0.1 --port 8765 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if curl --fail --silent --show-error http://127.0.0.1:8765/ > preview/index.html; then
+              break
+            fi
+            sleep 1
+          done
+          curl --fail --silent --show-error http://127.0.0.1:8765/api/prices > preview/prices.json
+          coverage_status="$(curl --silent --show-error --output preview/coverage.json --write-out '%{http_code}' http://127.0.0.1:8765/api/coverage)"
+          if [[ "$coverage_status" != "200" && "$coverage_status" != "503" ]]; then
+            echo "Unexpected coverage endpoint status: ${coverage_status}" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          status = json.loads(Path("preview/coverage.json").read_text())["status"]
+          if status not in ("ok", "configuration_blocker"):
+              raise SystemExit(f"Unexpected coverage response status: {status}")
+          PY
+          kill "$server_pid"
+          wait "$server_pid" 2>/dev/null || true
+          trap - EXIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-${{ github.event.pull_request.number }}-preview
+          path: preview/
+          if-no-files-found: error

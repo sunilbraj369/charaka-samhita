@@ -61,6 +61,9 @@ cover/
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
+data/*.sqlite3
+data/*.sqlite3-shm
+data/*.sqlite3-wal
 
 # Flask stuff:
 instance/
@@ -171,6 +174,11 @@ conda-meta/
 
 # mkdocs/Zensical documentation
 /site
+!/site/
+/site/*
+!/site/content/
+/site/content/*
+!/site/content/swastya-info.md
 
 # mypy
 .mypy_cache/
