@@ -89,3 +89,18 @@ persistent local runner/volume or an explicitly approved persistent store.
   simple but may reread a large dataset and is not an incremental cursor.
 - No forecasts, price recommendations, Redis, cloud database, or data export
   are implemented. Do not use this local prototype as a production service.
+
+## Pull request quality gates
+
+Pull requests targeting `main` must complete the phase evidence in
+`.github/pull_request_template.md`. The `PR quality gates` workflow reports
+stable required-check names for Plan, Implementation, Verification, Security,
+and Deployment.
+
+- Plan and Implementation evidence is checked from the PR body.
+- Verification runs the Python unit suite and byte-compilation.
+- Security reviews PR evidence and scans source text for likely embedded credentials.
+- Deployment starts the local server and uploads a PR preview artifact containing
+  the dashboard HTML, price JSON, and coverage JSON.
+- Repository administrators should require these five checks in the `main`
+  branch protection/ruleset settings.
