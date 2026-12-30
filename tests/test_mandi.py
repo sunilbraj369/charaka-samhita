@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import sqlite3
 import tempfile
@@ -10,9 +11,11 @@ import urllib.request
 from datetime import date
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
 from mandi.adapter import AdapterError, DataGovInAdapter, Page
+from mandi.cache import CacheError, RedisPriceCache, create_price_cache
 from mandi.normalize import (
     NormalizationError,
     modal_price_per_kg,
@@ -20,7 +23,7 @@ from mandi.normalize import (
 )
 from mandi.service import coverage_report, ingest, load_district_baseline, price_status, smoke_test
 from mandi.storage import Database
-from mandi.web import create_handler
+from mandi.web import create_handler, query_prices
 
 
 def record(day: str = "30/12/2026", price: str = "2500") -> dict[str, str]:
@@ -41,10 +44,17 @@ def record(day: str = "30/12/2026", price: str = "2500") -> dict[str, str]:
 class FakeAdapter:
     def __init__(self, pages: list[Page | Exception]) -> None:
         self.pages = pages
-        self.calls: list[tuple[str, str, int, int]] = []
+        self.calls: list[tuple[str, str, int, int, dict[str, str] | None]] = []
 
-    def fetch_page(self, resource_id: str, api_key: str, offset: int, limit: int) -> Page:
-        self.calls.append((resource_id, api_key, offset, limit))
+    def fetch_page(
+        self,
+        resource_id: str,
+        api_key: str,
+        offset: int,
+        limit: int,
+        filters: dict[str, str] | None = None,
+    ) -> Page:
+        self.calls.append((resource_id, api_key, offset, limit, filters))
         result = self.pages.pop(0)
         if isinstance(result, Exception):
             raise result
@@ -91,11 +101,48 @@ class NormalizationTests(unittest.TestCase):
 
 
 class AdapterTests(unittest.TestCase):
+    def test_request_encodes_documented_filters_and_pagination(self) -> None:
+        requests: list[urllib.request.Request] = []
+
+        def opener(request: urllib.request.Request, timeout: float) -> Response:
+            requests.append(request)
+            return Response(b'{"records": [], "total": 0}')
+
+        adapter = DataGovInAdapter(opener=opener)
+        adapter.fetch_page(
+            "resource", "test-key", 10, 100,
+            {
+                "State": "Karnataka",
+                "District": "Mysuru",
+                "Commodity": "Ragi",
+                "Arrival_Date": "30/12/2026",
+            },
+        )
+
+        query = parse_qs(urlparse(requests[0].full_url).query)
+        self.assertEqual(query["api-key"], ["test-key"])
+        self.assertEqual(query["format"], ["json"])
+        self.assertEqual(query["offset"], ["10"])
+        self.assertEqual(query["limit"], ["100"])
+        self.assertEqual(query["filters[State]"], ["Karnataka"])
+        self.assertEqual(query["filters[District]"], ["Mysuru"])
+        self.assertEqual(query["filters[Commodity]"], ["Ragi"])
+        self.assertEqual(query["filters[Arrival_Date]"], ["30/12/2026"])
+
+    def test_rejects_undocumented_filter_keys(self) -> None:
+        adapter = DataGovInAdapter()
+        with self.assertRaisesRegex(AdapterError, "unsupported.*filter"):
+            adapter.fetch_page("resource", "key", 0, 10, {"NotAFilter": "value"})
+
     def test_retries_rate_limit_and_malformed_json_without_logging_secret(self) -> None:
         secret = "never-print-this-key"
         responses: list[object] = [
             urllib.error.HTTPError(
-                "https://example.invalid/?api-key=" + secret, 429, "limited", {}, None
+                "https://example.invalid/?api-key=" + secret,
+                429,
+                "limited",
+                {},
+                io.BytesIO(),
             ),
             Response(b"not-json"),
             Response(b'{"total": 1, "records": [{"District": "Mysuru"}]}'),
@@ -124,7 +171,9 @@ class AdapterTests(unittest.TestCase):
         secret = "secret-value"
 
         def opener(request: urllib.request.Request, timeout: float) -> Response:
-            raise urllib.error.HTTPError(request.full_url, 403, "denied", {}, None)
+            raise urllib.error.HTTPError(
+                request.full_url, 403, "denied", {}, io.BytesIO()
+            )
 
         adapter = DataGovInAdapter(opener=opener, sleep=lambda _: None)
         with self.assertRaises(AdapterError) as caught:
@@ -139,6 +188,49 @@ class IngestionTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tempdir.cleanup()
+
+    def test_ingestion_passes_state_filter_to_every_page(self) -> None:
+        adapter = FakeAdapter([Page([record()], total=1)])
+        ingest(
+            self.database,
+            adapter,
+            "resource",
+            "test-key",
+            filters={"State": "Karnataka"},
+        )
+        self.assertEqual(adapter.calls[0][4], {"State": "Karnataka"})
+
+    def test_page_limited_ingestion_resumes_from_checkpoint(self) -> None:
+        first = FakeAdapter(
+            [
+                Page([record("01/12/2026"), record("02/12/2026")], total=3),
+            ]
+        )
+        partial = ingest(
+            self.database,
+            first,
+            "resource",
+            "test-key",
+            limit=2,
+            filters={"State": "Karnataka"},
+            max_pages=1,
+        )
+        self.assertFalse(partial["complete"])
+        self.assertEqual(partial["next_offset"], 2)
+
+        second = FakeAdapter([Page([record("03/12/2026")], total=3)])
+        complete = ingest(
+            self.database,
+            second,
+            "resource",
+            "test-key",
+            limit=2,
+            filters={"State": "Karnataka"},
+            max_pages=1,
+        )
+        self.assertTrue(complete["complete"])
+        self.assertEqual(second.calls[0][2], 2)
+        self.assertEqual(len(self.database.prices()), 3)
 
     def test_resumes_pages_atomically_and_deduplicates(self) -> None:
         first_page = Page([record("01/12/2026") , record("02/12/2026")], total=4)
@@ -156,13 +248,13 @@ class IngestionTests(unittest.TestCase):
         )
         result = ingest(self.database, remaining, "resource", "test-key", limit=2)
         self.assertTrue(result["complete"])
-        self.assertEqual(remaining.calls[0][2:], (2, 2))
+        self.assertEqual(remaining.calls[0][2:4], (2, 2))
         self.assertEqual(len(self.database.prices()), 4)
         self.assertEqual(self.database.checkpoint("resource")["next_offset"], 4)
 
         repeated = FakeAdapter([Page([record("01/12/2026")], total=1)])
         self.assertTrue(ingest(self.database, repeated, "resource", "test-key")["complete"])
-        self.assertEqual(repeated.calls[0][2:], (0, 1000))
+        self.assertEqual(repeated.calls[0][2:4], (0, 1000))
         self.database.commit_page(
             "resource", [normalize_record(record("01/12/2026", "2600"))],
             4, 4, True, "2026-12-30T00:00:00+00:00",
@@ -198,7 +290,7 @@ class IngestionTests(unittest.TestCase):
         adapter = FakeAdapter([Page([record()], total=1)])
         result = smoke_test(adapter, "resource", "private")
         self.assertEqual(result["records_returned"], 1)
-        self.assertEqual(adapter.calls, [("resource", "private", 0, 10)])
+        self.assertEqual(adapter.calls, [("resource", "private", 0, 10, None)])
 
     def test_observation_and_checkpoint_roll_back_together(self) -> None:
         invalid = normalize_record(record())
@@ -209,6 +301,111 @@ class IngestionTests(unittest.TestCase):
             )
         self.assertEqual(self.database.checkpoint("resource")["next_offset"], 0)
         self.assertEqual(self.database.prices(), [])
+
+
+class RedisCacheTests(unittest.TestCase):
+    class FakeRedis:
+        def __init__(self) -> None:
+            self.values: dict[str, str] = {}
+            self.ttls: dict[str, int] = {}
+
+        def get(self, key: str) -> str | None:
+            return self.values.get(key)
+
+        def setex(self, key: str, ttl: int, value: str) -> None:
+            self.values[key] = value
+            self.ttls[key] = ttl
+
+    def test_cache_uses_tls_and_expires_query_results(self) -> None:
+        client = self.FakeRedis()
+        cache = RedisPriceCache("rediss://default:placeholder@example.invalid:1234", client=client)
+        rows = [{"district": "Mysuru", "modal_price": "2500"}]
+        cache.set("Mysuru", "Ragi", 500, rows)
+        self.assertEqual(cache.get("mysuru", "ragi", 500), rows)
+        self.assertEqual(next(iter(client.ttls.values())), 300)
+        with self.assertRaisesRegex(ValueError, "TLS rediss"):
+            RedisPriceCache("redis://localhost:6379", client=client)
+
+    def test_cache_configuration_is_optional_but_rejects_non_tls(self) -> None:
+        self.assertIsNone(create_price_cache(""))
+        with self.assertRaisesRegex(ValueError, "TLS rediss"):
+            create_price_cache("redis://localhost:6379")
+
+    def test_query_falls_back_to_sqlite_when_cache_fails(self) -> None:
+        class BrokenCache:
+            def get(self, district: str, crop: str, limit: int) -> None:
+                raise CacheError("sanitized")
+
+            def set(
+                self, district: str, crop: str, limit: int, rows: list[dict[str, object]]
+            ) -> None:
+                raise CacheError("sanitized")
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = Database(Path(directory) / "prices.sqlite3")
+            database.commit_page(
+                "resource",
+                [normalize_record(record())],
+                1,
+                1,
+                True,
+                "2026-12-30T00:00:00+00:00",
+            )
+            with self.assertLogs("mandi.web", level="WARNING"):
+                rows = query_prices(database, "Mysuru", "Ragi", cache=BrokenCache())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["modal_price"], "2500")
+
+
+class FastApiTests(unittest.TestCase):
+    def test_fastapi_dashboard_and_authenticated_ingestion(self) -> None:
+        import os
+
+        from fastapi.testclient import TestClient
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = str(Path(directory) / "api.sqlite3")
+            with patch.dict(
+                os.environ,
+                {
+                    "MANDI_DB_PATH": db_path,
+                    "REDIS_URL": "",
+                    "MANDI_INGEST_TOKEN": "test-ingest-token-12345678901234567890",
+                    "DATA_GOV_RESOURCE_ID": "test-resource",
+                    "DATA_GOV_API_KEY": "test-api-key",
+                    "KARNATAKA_DISTRICTS_FILE": "",
+                },
+            ):
+                from main import create_app
+
+                app = create_app()
+                app.state.ingest_adapter = FakeAdapter(
+                    [
+                        Page([record("30/12/2026")], total=2),
+                        Page([record("31/12/2026")], total=2),
+                    ]
+                )
+                client = TestClient(app)
+                empty_response = client.get("/api/prices")
+                self.assertEqual(empty_response.json()["status"], "no_data")
+                self.assertEqual(empty_response.headers["x-content-type-options"], "nosniff")
+                self.assertEqual(client.post("/internal/ingest").status_code, 401)
+                first_page = client.post(
+                    "/internal/ingest",
+                    headers={
+                        "Authorization": "Bearer test-ingest-token-12345678901234567890"
+                    },
+                )
+                self.assertEqual(first_page.status_code, 200)
+                self.assertFalse(first_page.json()["complete"])
+                second_page = client.post(
+                    "/internal/ingest",
+                    headers={"Authorization": "bEaReR test-ingest-token-12345678901234567890"},
+                )
+                self.assertTrue(second_page.json()["complete"])
+                prices = client.get("/api/prices?district=mysuru&crop=ragi")
+                self.assertEqual(len(prices.json()["records"]), 2)
+                self.assertIn("Current price observations", client.get("/").text)
 
 
 class CoverageTests(unittest.TestCase):

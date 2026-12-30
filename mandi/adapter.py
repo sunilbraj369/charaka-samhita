@@ -7,10 +7,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 
 DEFAULT_API_BASE = "https://api.data.gov.in/resource"
+DEFAULT_RESOURCE_ID = "35985678-0d79-46b4-9ed6-6f13308a1d24"
 
 
 class AdapterError(RuntimeError):
@@ -24,7 +25,14 @@ class Page:
 
 
 class ResourceAdapter(Protocol):
-    def fetch_page(self, resource_id: str, api_key: str, offset: int, limit: int) -> Page:
+    def fetch_page(
+        self,
+        resource_id: str,
+        api_key: str,
+        offset: int,
+        limit: int,
+        filters: Mapping[str, str] | None = None,
+    ) -> Page:
         """Fetch one page from a configured resource."""
 
 
@@ -47,7 +55,14 @@ class DataGovInAdapter:
         self.opener = opener or urllib.request.urlopen
         self.sleep = sleep
 
-    def fetch_page(self, resource_id: str, api_key: str, offset: int, limit: int) -> Page:
+    def fetch_page(
+        self,
+        resource_id: str,
+        api_key: str,
+        offset: int,
+        limit: int,
+        filters: Mapping[str, str] | None = None,
+    ) -> Page:
         if not resource_id.strip():
             raise AdapterError("DATA_GOV_RESOURCE_ID is required")
         if not api_key:
@@ -55,9 +70,20 @@ class DataGovInAdapter:
         if offset < 0 or limit < 1:
             raise AdapterError("offset must be non-negative and limit must be positive")
 
-        query = urllib.parse.urlencode(
-            {"api-key": api_key, "format": "json", "offset": offset, "limit": limit}
-        )
+        query_params: dict[str, str | int] = {
+            "api-key": api_key,
+            "format": "json",
+            "offset": offset,
+            "limit": limit,
+        }
+        allowed_filters = {"State", "District", "Commodity", "Arrival_Date"}
+        for name, value in (filters or {}).items():
+            if name not in allowed_filters:
+                raise AdapterError(f"unsupported data.gov.in filter: {name}")
+            if not value.strip():
+                raise AdapterError(f"filter {name} must not be empty")
+            query_params[f"filters[{name}]"] = value.strip()
+        query = urllib.parse.urlencode(query_params)
         request = urllib.request.Request(f"{self.base_url}/{resource_id}?{query}")
         last_error = "upstream request failed"
         for attempt in range(self.attempts):
@@ -67,9 +93,11 @@ class DataGovInAdapter:
                 decoded = json.loads(payload)
                 return self._parse_page(decoded)
             except urllib.error.HTTPError as exc:
-                if exc.code != 429 and not 500 <= exc.code <= 599:
-                    raise AdapterError(f"upstream returned HTTP {exc.code}") from None
-                last_error = f"upstream returned retryable HTTP {exc.code}"
+                status = exc.code
+                exc.close()
+                if status != 429 and not 500 <= status <= 599:
+                    raise AdapterError(f"upstream returned HTTP {status}") from None
+                last_error = f"upstream returned retryable HTTP {status}"
             except (urllib.error.URLError, TimeoutError, OSError):
                 last_error = "upstream connection failed"
             except (json.JSONDecodeError, UnicodeDecodeError):
@@ -99,7 +127,7 @@ class DataGovInAdapter:
 
 
 def configured_credentials() -> tuple[str, str]:
-    resource_id = os.environ.get("DATA_GOV_RESOURCE_ID", "").strip()
+    resource_id = os.environ.get("DATA_GOV_RESOURCE_ID", "").strip() or DEFAULT_RESOURCE_ID
     api_key = os.environ.get("DATA_GOV_API_KEY", "")
     if not resource_id:
         raise AdapterError("Set DATA_GOV_RESOURCE_ID to the verified resource identifier")

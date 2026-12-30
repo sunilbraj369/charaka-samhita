@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -84,4 +85,4 @@ def utc_now() -> str:
 
 
 def current_date() -> date:
-    return date.today()
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()

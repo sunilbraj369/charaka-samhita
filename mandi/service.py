@@ -3,10 +3,16 @@ from __future__ import annotations
 import json
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from .adapter import ResourceAdapter
-from .normalize import NormalizationError, district_key, normalize_record, utc_now
+from .normalize import (
+    NormalizationError,
+    current_date,
+    district_key,
+    normalize_record,
+    utc_now,
+)
 from .storage import Database
 
 
@@ -17,14 +23,19 @@ def ingest(
     api_key: str,
     *,
     limit: int = 1000,
+    filters: Mapping[str, str] | None = None,
+    max_pages: int | None = None,
 ) -> dict[str, Any]:
     if limit < 1:
         raise ValueError("limit must be positive")
+    if max_pages is not None and max_pages < 1:
+        raise ValueError("max_pages must be positive")
     checkpoint = database.checkpoint(resource_id)
     offset = checkpoint["next_offset"]
     total = checkpoint["total_count"]
     rejected_count = 0
     rejected_reason: str | None = None
+    pages_processed = 0
     if checkpoint["complete"]:
         # A new invocation starts a fresh full pass. An incomplete checkpoint,
         # by contrast, is an interrupted pass and resumes where it left off.
@@ -32,7 +43,7 @@ def ingest(
         total = None
 
     while True:
-        page = adapter.fetch_page(resource_id, api_key, offset, limit)
+        page = adapter.fetch_page(resource_id, api_key, offset, limit, filters)
         normalized: list[dict[str, Any]] = []
         for record in page.records:
             try:
@@ -49,20 +60,36 @@ def ingest(
         database.commit_page(
             resource_id, normalized, next_offset, total, complete, utc_now()
         )
+        pages_processed += 1
         offset = next_offset
         if complete:
             return {
                 "resource_id": resource_id,
                 "next_offset": offset,
                 "complete": True,
+                "pages_processed": pages_processed,
+                "rejected_count": rejected_count,
+                "rejected_reason": rejected_reason,
+            }
+        if max_pages is not None and pages_processed >= max_pages:
+            return {
+                "resource_id": resource_id,
+                "next_offset": offset,
+                "complete": False,
+                "pages_processed": pages_processed,
                 "rejected_count": rejected_count,
                 "rejected_reason": rejected_reason,
             }
 
 
-def smoke_test(adapter: ResourceAdapter, resource_id: str, api_key: str) -> dict[str, Any]:
+def smoke_test(
+    adapter: ResourceAdapter,
+    resource_id: str,
+    api_key: str,
+    filters: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     """Make precisely one upstream request with limit=10; do not persist data."""
-    page = adapter.fetch_page(resource_id, api_key, offset=0, limit=10)
+    page = adapter.fetch_page(resource_id, api_key, offset=0, limit=10, filters=filters)
     return {
         "resource_id": resource_id,
         "records_returned": len(page.records),
@@ -114,7 +141,7 @@ def coverage_report(database: Database, baseline_path: str | Path | None) -> dic
 
 
 def price_status(arrival_date: str, today: date | None = None, stale_after_days: int = 3) -> str:
-    reference = today or date.today()
+    reference = today or current_date()
     age_days = (reference - date.fromisoformat(arrival_date)).days
     if age_days < 0:
         return "future"

@@ -17,17 +17,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      DATA_GOV_RESOURCE_ID: ${{ vars.DATA_GOV_RESOURCE_ID }}
-      DATA_GOV_API_KEY: ${{ secrets.DATA_GOV_API_KEY }}
-      MANDI_DB_PATH: data/mandi.sqlite3
+      MANDI_API_BASE_URL: ${{ vars.MANDI_API_BASE_URL }}
+      MANDI_INGEST_TOKEN: ${{ secrets.MANDI_INGEST_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install application dependencies
+        run: python -m pip install -r requirements-dev.txt
       - name: Run unit tests
         run: python -m unittest discover -v
-      - name: Verify configured source with one limit=10 request
-        run: python -m mandi.cli smoke
-      - name: Resume paginated ingestion
-        run: python -m mandi.cli ingest
+      - name: Ingest one paginated batch at a time into the development service
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${MANDI_API_BASE_URL:?Set the MANDI_API_BASE_URL repository variable}"
+          : "${MANDI_INGEST_TOKEN:?Set the MANDI_INGEST_TOKEN repository secret}"
+          complete=false
+          page=0
+          while [[ "$complete" != "true" && "$page" -lt 500 ]]; do
+            response="$(curl \
+              --fail --silent --show-error \
+              --retry 3 --retry-all-errors --retry-delay 2 \
+              --request POST \
+              --header "Authorization: Bearer ${MANDI_INGEST_TOKEN}" \
+              "${MANDI_API_BASE_URL%/}/internal/ingest")"
+            read -r complete next_offset rejected_count < <(
+              printf '%s' "$response" | python -c "import json,sys; p=json.load(sys.stdin); print(str(p['complete']).lower(),int(p['next_offset']),int(p.get('rejected_count',0)))"
+            )
+            page=$((page + 1))
+            echo "Processed page ${page}; next offset ${next_offset}; rejected rows ${rejected_count}."
+          done
+          if [[ "$complete" != "true" ]]; then
+            echo "Ingestion exceeded the 500-page safety limit; checkpoint is retained for the next run." >&2
+            exit 1
+          fi

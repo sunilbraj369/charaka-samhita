@@ -57,10 +57,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install application dependencies
+        run: python -m pip install -r requirements-dev.txt
       - name: Run tests
         run: python -m unittest discover -v
       - name: Compile Python sources
-        run: python -m compileall -q mandi tests
+        run: python -m compileall -q mandi tests main.py
 
   security:
     name: Security
@@ -121,6 +123,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install application dependencies
+        run: python -m pip install -r requirements.txt
       - name: Verify deployment evidence
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -137,7 +141,7 @@ jobs:
       - name: Build local preview smoke artifact
         run: |
           mkdir -p preview
-          python -m mandi.cli serve --host 127.0.0.1 --port 8765 &
+          uvicorn main:app --host 127.0.0.1 --port 8765 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -147,7 +151,19 @@ jobs:
             sleep 1
           done
           curl --fail --silent --show-error http://127.0.0.1:8765/api/prices > preview/prices.json
-          curl --fail --silent --show-error http://127.0.0.1:8765/api/coverage > preview/coverage.json || true
+          coverage_status="$(curl --silent --show-error --output preview/coverage.json --write-out '%{http_code}' http://127.0.0.1:8765/api/coverage)"
+          if [[ "$coverage_status" != "200" && "$coverage_status" != "503" ]]; then
+            echo "Unexpected coverage endpoint status: ${coverage_status}" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          status = json.loads(Path("preview/coverage.json").read_text())["status"]
+          if status not in ("ok", "configuration_blocker"):
+              raise SystemExit(f"Unexpected coverage response status: {status}")
+          PY
           kill "$server_pid"
           wait "$server_pid" 2>/dev/null || true
           trap - EXIT

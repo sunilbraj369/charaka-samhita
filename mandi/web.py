@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date
 from decimal import Decimal
 from html import escape
@@ -8,19 +9,48 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
-from .normalize import modal_price_per_kg
+from .cache import CacheError, PriceCache
+from .normalize import current_date, modal_price_per_kg
 from .service import coverage_report, price_status
 from .storage import Database
+
+
+logger = logging.getLogger(__name__)
 
 
 def _currency(value: Decimal | str) -> str:
     return f"₹{Decimal(str(value)):,.2f}"
 
 
+def query_prices(
+    database: Database,
+    district: str = "",
+    crop: str = "",
+    limit: int = 500,
+    cache: PriceCache | None = None,
+) -> list[dict[str, object]]:
+    if cache is not None:
+        try:
+            cached = cache.get(district, crop, limit)
+            if cached is not None:
+                return cached
+        except CacheError:
+            logger.warning("Redis cache read failed; querying SQLite")
+
+    rows = database.prices(district, crop, limit)
+    if cache is not None:
+        try:
+            cache.set(district, crop, limit, rows)
+        except CacheError:
+            logger.warning("Redis cache write failed; serving SQLite results")
+    return rows
+
+
 def create_handler(
     database: Database,
     baseline_path: str | None = None,
-    today_provider: Callable[[], date] = date.today,
+    today_provider: Callable[[], date] = current_date,
+    cache: PriceCache | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     class MandiHandler(BaseHTTPRequestHandler):
         def _send(self, status: int, content_type: str, body: str) -> None:
@@ -54,7 +84,7 @@ def create_handler(
 
         def _prices_json(self, query: dict[str, list[str]]) -> None:
             district, crop = self._filters(query)
-            records = database.prices(district, crop)
+            records = query_prices(database, district, crop, cache=cache)
             today = today_provider()
             self._json(
                 200,
@@ -74,11 +104,14 @@ def create_handler(
 
         def _dashboard(self, query: dict[str, list[str]]) -> None:
             district, crop = self._filters(query)
-            records = database.prices(district, crop)
+            records = query_prices(database, district, crop, cache=cache)
             today = today_provider()
             district_options = database.districts()
             crop_options = sorted(
-                {record["commodity"] for record in database.prices(limit=5000)},
+                {
+                    str(record["commodity"])
+                    for record in query_prices(database, limit=5000, cache=cache)
+                },
                 key=str.casefold,
             )
             rows: list[str] = []
@@ -161,8 +194,14 @@ This local SQLite demo is not an approved cloud production system.</p></header>
     return MandiHandler
 
 
-def serve(database: Database, host: str, port: int, baseline_path: str | None = None) -> None:
-    server = ThreadingHTTPServer((host, port), create_handler(database, baseline_path))
+def serve(
+    database: Database,
+    host: str,
+    port: int,
+    baseline_path: str | None = None,
+    cache: PriceCache | None = None,
+) -> None:
+    server = ThreadingHTTPServer((host, port), create_handler(database, baseline_path, cache=cache))
     print(f"Serving local dashboard at http://{host}:{port}")
     try:
         server.serve_forever()

@@ -2,25 +2,30 @@
 
 ## Upstream adapter boundary
 
-`ResourceAdapter.fetch_page(resource_id, api_key, offset, limit)` returns a
-`Page(records, total)`. `DataGovInAdapter` currently sends an HTTPS GET to the
+`ResourceAdapter.fetch_page(resource_id, api_key, offset, limit, filters)`
+returns a `Page(records, total)`. `DataGovInAdapter` sends an HTTPS GET to the
 configured data.gov.in resource endpoint with `api-key`, `format=json`,
-`offset`, and `limit`. It expects a JSON object with a list-valued `records`
+`offset`, and `limit`. It accepts only the documented filters and encodes them
+as `filters[State]`, `filters[District]`, `filters[Commodity]`, and
+`filters[Arrival_Date]`. Ingestion defaults to `filters[State]=Karnataka`.
+The response is expected to be a JSON object with a list-valued `records`
 array containing objects and an optional integer-like `total`.
 
-The resource identifier is supplied only through `DATA_GOV_RESOURCE_ID`.
+The resource identifier can be overridden through `DATA_GOV_RESOURCE_ID`; the
+default documented resource is
+`35985678-0d79-46b4-9ed6-6f13308a1d24`.
 `DATA_GOV_API_KEY` is read as a process environment secret and is never included
-in application output or error messages. A production deployment must verify
-the currently active resource ID, field labels, API response shape, API terms,
-and unit convention before connecting this seam to live data. No candidate
-resource ID, field filter, or remote contract is asserted as verified here.
-Only HTTPS should be used for the real upstream.
+in application output or error messages. The public documentation's sample test
+key is not configured or embedded. The live response shape and unit convention
+still need validation with the account's API key. Only HTTPS is used for the
+real upstream.
 
 The adapter retries HTTP 429 and 5xx responses, connection errors, and malformed
 JSON with bounded exponential delay (three attempts by default). Other HTTP
 errors fail immediately with a sanitized message. The CLI smoke command issues
 exactly one offset-zero request with `limit=10`, reports only its count/total,
-and does not write observations.
+and does not write observations. Filters use the documented case-sensitive
+field labels.
 
 ## Normalized records and durable local state
 
@@ -46,22 +51,32 @@ individually while valid rows and the page checkpoint commit together. The
 ingest result reports the rejected-row count and first field-level rejection
 reason; it does not include rejected payloads.
 
-SQLite is the local source of truth in this implementation. It is not an
-approved cloud production store and has no multi-host coordination, backup,
-retention, access-control, or deployment hardening.
-In particular, the scheduled GitHub-hosted runner is ephemeral and does not
-retain its SQLite database between runs. That workflow is a smoke/ingestion
-demonstration, not a durable daily collection deployment.
+SQLite is the source of truth. Deployed instances must point `MANDI_DB_PATH` at
+a persistent mounted volume and run as a single writer. The scheduled GitHub
+workflow calls a protected app endpoint one page at a time so observations and
+checkpoints are committed to the app's database rather than an ephemeral
+runner filesystem.
 
 ## Query/UI and freshness
 
 The dashboard and `/api/prices` support exact case-insensitive district and
 commodity filters. Results show the source modal amount as ₹/quintal and derive
-₹/kg by dividing by 100. A record is marked stale when its reported arrival
-date is more than three calendar days before the current date and future-dated
-when the reported arrival date is after the current date. Future-dated records
-are not labeled current. Empty filters return an explicit no-data state. This
-is a freshness heuristic, not a claim that a market has reported on time.
+₹/kg by dividing by 100. Freshness uses the Asia/Kolkata calendar date. A record
+is marked stale when its reported arrival date is more than three calendar
+days before that date and future-dated when the reported arrival date is later.
+Future-dated records are not labeled current. Empty filters return an explicit
+no-data state. This is a freshness heuristic, not a claim that a market has
+reported on time.
+
+## Redis cache and deployment
+
+Set `REDIS_URL` only in the deployment's secret environment. The cache accepts
+TLS `rediss://` URLs only, uses a five-minute TTL, and stores query results;
+SQLite remains authoritative. Redis errors are sanitized and queries fall
+back to SQLite. The app exposes `main:app` for ASGI deployment. Configure
+`MANDI_INGEST_TOKEN` as an app secret and the same secret in GitHub Actions;
+`POST /internal/ingest` requires its bearer token and processes one
+Karnataka-filtered page per request.
 
 ## District coverage configuration
 
