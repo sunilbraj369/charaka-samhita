@@ -358,6 +358,54 @@ class RedisCacheTests(unittest.TestCase):
 
 
 class FastApiTests(unittest.TestCase):
+    def test_district_crop_list_includes_all_aliases_and_excludes_other_districts(self) -> None:
+        import os
+
+        from fastapi.testclient import TestClient
+
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = str(Path(directory) / "api.sqlite3")
+            with patch.dict(
+                os.environ,
+                {
+                    "MANDI_DB_PATH": db_path,
+                    "REDIS_URL": "",
+                    "KARNATAKA_DISTRICTS_FILE": "",
+                },
+            ):
+                from main import create_app
+
+                database = Database(db_path)
+                rows = []
+                for district, crop in (
+                    ("Tumkur", "Tamarind Fruit"),
+                    ("Tumakur", "She Goat"),
+                    ("Tumakuru", "Alasande Gram"),
+                    ("Mysuru", "Ragi"),
+                ):
+                    source = record()
+                    source["District"] = district
+                    source["Commodity"] = crop
+                    rows.append(normalize_record(source))
+                database.commit_page("source", rows, len(rows), len(rows), True, "now")
+
+                client = TestClient(create_app())
+                crop_response = client.get("/api/crops?district=Tumkur")
+                self.assertEqual(crop_response.json()["crops"], [
+                    "Alasande Gram", "She Goat", "Tamarind Fruit"
+                ])
+
+                price_response = client.get("/api/prices?district=Tumkur")
+                self.assertEqual(
+                    {row["commodity"] for row in price_response.json()["records"]},
+                    {"Tamarind Fruit", "She Goat", "Alasande Gram"},
+                )
+
+                dashboard = client.get("/?district=Tumkur").text
+                self.assertIn("Tamarind Fruit", dashboard)
+                self.assertIn("She Goat", dashboard)
+                self.assertNotIn("Ragi", dashboard)
+
     def test_prices_api_accepts_tumkur_district_aliases(self) -> None:
         import os
 

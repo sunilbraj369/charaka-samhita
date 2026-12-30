@@ -107,13 +107,7 @@ def create_handler(
             records = query_prices(database, district, crop, cache=cache)
             today = today_provider()
             district_options = database.districts()
-            crop_options = sorted(
-                {
-                    str(record["commodity"])
-                    for record in query_prices(database, limit=5000, cache=cache)
-                },
-                key=str.casefold,
-            )
+            crop_options = database.commodities(district)
             rows: list[str] = []
             for record in records:
                 freshness = price_status(record["arrival_date"], today)

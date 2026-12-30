@@ -30,6 +30,9 @@ are read-only:
 - `/` — accessible server-rendered table with district/crop filters and
   explicit no-data/current/stale/future-dated states.
 - `/api/prices?district=...&crop=...` — matching observations and freshness.
+- `/api/crops?district=...` — all distinct commodities with stored observations
+  for that district. Leave `crop` blank in the dashboard to show all its price
+  observations.
 - `/api/coverage` — source-to-baseline district coverage, or a configuration
   blocker response.
 

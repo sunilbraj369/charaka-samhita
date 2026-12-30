@@ -63,8 +63,12 @@ The dashboard and `/api/prices` support case-insensitive district and commodity
 filters. `Tumkur`, `Tumakur`, and `Tumakuru` are recognized as spellings of the
 same district for searches and coverage matching; source spellings are retained
 in returned records. Other district names are matched exactly, without fuzzy
-resolution. Results show the source modal amount as ₹/quintal and derive ₹/kg
-by dividing by 100. Freshness uses the Asia/Kolkata calendar date. A record is
+resolution. `/api/crops?district=...` returns all distinct commodities stored
+for the district, independent of the paginated price-record limit; the
+dashboard exposes those names as crop suggestions and a list. Leaving the crop
+filter blank returns price observations for all crops in the selected district.
+Results show the source modal amount as ₹/quintal and derive ₹/kg by dividing
+by 100. Freshness uses the Asia/Kolkata calendar date. A record is
 marked stale when its reported arrival date is more than three calendar days
 before that date and future-dated when the reported arrival date is later.
 Future-dated records are not labeled current. Empty filters return an explicit

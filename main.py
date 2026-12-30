@@ -43,6 +43,19 @@ def create_app() -> FastAPI:
         crop: str = Query(default="", max_length=100),
     ) -> str:
         rows = query_prices(database, district, crop, cache=cache)
+        available_crops = database.commodities(district)
+        crop_options = "".join(
+            f'<option value="{html.escape(name, quote=True)}">'
+            for name in available_crops
+        )
+        crop_items = "".join(
+            f"<li>{html.escape(name)}</li>" for name in available_crops
+        ) or "<li>No crop observations stored for this selection yet.</li>"
+        crop_heading = (
+            f"Crops recorded for {html.escape(district)}"
+            if district
+            else "Crops in stored Karnataka observations"
+        )
         today = current_date()
         current_rows = [
             row for row in rows
@@ -95,7 +108,8 @@ th,td{{border:1px solid #aab7b8;padding:.5rem;text-align:left}}.bar-row{{display
 </style></head><body><main><h1>Karnataka mandi prices</h1>
 <p>Observed market prices only. ₹/kg is derived from the modal ₹/quintal price.</p>
 <form method="get"><label for="district">District</label><input id="district" name="district" value="{html.escape(district, quote=True)}">
-<label for="crop">Crop</label><input id="crop" name="crop" value="{html.escape(crop, quote=True)}"><button>Filter</button></form>
+<label for="crop">Crop</label><input id="crop" name="crop" list="crop-options" value="{html.escape(crop, quote=True)}"><datalist id="crop-options">{crop_options}</datalist><button>Filter</button></form>
+<section aria-labelledby="crops"><h2 id="crops">{crop_heading}</h2><ul>{crop_items}</ul></section>
 <section aria-labelledby="trend"><h2 id="trend">Current price observations</h2>{chart}</section>
 <section aria-labelledby="prices"><h2 id="prices">Prices and freshness</h2>
 <table><caption>Mandi observations</caption><thead><tr><th>Date</th><th>District</th><th>Market</th><th>Crop</th><th>₹/quintal</th><th>Derived ₹/kg</th><th>Freshness</th></tr></thead>
@@ -120,6 +134,15 @@ th,td{{border:1px solid #aab7b8;padding:.5rem;text-align:left}}.bar-row{{display
                 }
                 for row in rows
             ],
+        }
+
+    @app.get("/api/crops")
+    def crops(district: str = Query(default="", max_length=100)) -> dict[str, object]:
+        available_crops = database.commodities(district)
+        return {
+            "status": "ok" if available_crops else "no_data",
+            "district": district or None,
+            "crops": available_crops,
         }
 
     @app.get("/api/coverage")
