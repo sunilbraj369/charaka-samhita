@@ -28,7 +28,7 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Run unit tests
         run: python -m unittest discover -v
-      - name: Ingest one paginated batch at a time into the development service
+      - name: Ingest one paginated batch at a time into the configured FastAPI service
         shell: bash
         run: |
           set -euo pipefail
